@@ -7,7 +7,7 @@
 ![License](https://img.shields.io/badge/License-MIT-green.svg)
 ![Status](https://img.shields.io/badge/Status-Active-brightgreen.svg)
 
-**A Human-in-the-Loop Exploratory Data Analysis (HITL-EDA) Platform**
+**DataSynth – A Human-in-the-Loop Exploratory Data Analysis Platform**
 
 *Empowering data scientists with intelligent data preprocessing, interactive visualization, and advanced synthetic data generation capabilities*
 
@@ -17,7 +17,7 @@
 
 ## 🎯 **Project Overview**
 
-This project presents an innovative **Human-in-the-Loop Exploratory Data Analysis (HITL-EDA)** platform designed to revolutionize how data scientists and analysts approach data understanding and synthetic data generation. By combining interactive web interfaces with advanced machine learning techniques, our platform streamlines the entire data pipeline from preprocessing to synthetic data creation.
+This project presents **DataSynth**, an innovative human-in-the-loop exploratory data analysis platform designed to revolutionize how data scientists and analysts approach data understanding and synthetic data generation. By combining interactive web interfaces with advanced machine learning techniques, our platform streamlines the entire data pipeline from preprocessing to synthetic data creation.
 
 ### 🌟 **Key Features**
 

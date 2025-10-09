@@ -2,35 +2,71 @@
 This is so as to reduce the clutter in the main file and isolate the core functionalites of the application in seprate file
 '''
 
-import streamlit as st
-import pandas as pd
-import numpy as np
+import io
+from typing import List
+
 import matplotlib.pyplot as plt
-import seaborn as sns
-from collections import Counter
+import numpy as np
+import pandas as pd
 import plotly.express as px
+import seaborn as sns
+import streamlit as st
 
 # Function to load the csv data to a dataframe
-def load_data(file):
-    return pd.read_csv(file)
+@st.cache_data(show_spinner=False)
+def load_data(file_bytes: bytes, file_name: str) -> pd.DataFrame:
+    """Load uploaded data supporting CSV and Excel formats."""
+
+    if not file_bytes:
+        raise ValueError("Uploaded file is empty.")
+
+    buffer = io.BytesIO(file_bytes)
+    suffix = file_name.lower()
+
+    try:
+        if suffix.endswith((".xlsx", ".xls")):
+            df = pd.read_excel(buffer)
+        else:
+            df = pd.read_csv(buffer, low_memory=False)
+    finally:
+        buffer.close()
+
+    if df.empty:
+        raise ValueError("Uploaded file contains no data.")
+
+    return df
 
 # Function to find categorical and numerical columns/variables in dataset
-def categorical_numerical(df):
-    num_columns,cat_columns = [],[]
+def categorical_numerical(df: pd.DataFrame) -> tuple[List[str], List[str]]:
+    num_columns: List[str] = []
+    cat_columns: List[str] = []
+
     for col in df.columns:
-        if len(df[col].unique()) <= 30 or df[col].dtype== np.object_:
-            cat_columns.append(col.strip())
+        column_name = col.strip()
+        series = df[col]
 
+        if series.dtype.kind in {"O", "b"}:
+            cat_columns.append(column_name)
+            continue
+
+        unique_count = series.nunique(dropna=True)
+        if unique_count <= 30:
+            cat_columns.append(column_name)
         else:
-            num_columns.append(col.strip())
+            num_columns.append(column_name)
 
-    return num_columns,cat_columns
+    return num_columns, cat_columns
 
 
 # Function to display dataset overview
 def display_dataset_overview(df,cat_columns,num_columns):
-    
-    display_rows = st.slider("Display Rows", 1, len(df), len(df) if len(df) < 20 else 20)
+    if df.empty:
+        st.warning("The dataset is empty. Please upload data with rows to explore.")
+        return
+
+    max_rows = len(df)
+    default_rows = max_rows if max_rows < 20 else 20
+    display_rows = st.slider("Display Rows", 1, max_rows, default_rows)
 
     st.write(df.head(display_rows))
 
@@ -68,11 +104,25 @@ def display_statistics_visualization(df,cat_columns,num_columns):
     else:
         st.info("The dataset does not have any numerical columns")
 
-    
     st.write("Statistics for Categorical Columns")
     if len(cat_columns)!=0:
-        num_cat_columns = st.number_input("Select the number of categorical columns to visualize:",min_value=1,max_value=len(cat_columns))
-        selected_cat_columns = st.multiselect("Select the Categorical Columns for bar chart",cat_columns,cat_columns[:num_cat_columns])
+        default_count = min(len(cat_columns), 5)
+        num_cat_columns = int(
+            st.number_input(
+                "Select the number of categorical columns to visualize:",
+                min_value=1,
+                max_value=len(cat_columns),
+                value=default_count,
+                step=1,
+                format="%d",
+            )
+        )
+        suggested_columns = cat_columns[:num_cat_columns]
+        selected_cat_columns = st.multiselect(
+            "Select the Categorical Columns for bar chart",
+            cat_columns,
+            suggested_columns,
+        )
 
         for column in selected_cat_columns:
             st.write(f"**{column}**")
@@ -98,7 +148,9 @@ def display_data_types(df):
 def search_column(df):
     search_query = st.text_input("Search for a column:")
 
-    selected_data_type = st.selectbox("Filter by Data Type:", ['All'] + df.dtypes.unique().tolist())
+    dtype_options = ['All'] + [str(dtype) for dtype in df.dtypes.unique().tolist()]
+    dtype_map = {str(dtype): dtype for dtype in df.dtypes.unique().tolist()}
+    selected_label = st.selectbox("Filter by Data Type:", dtype_options)
 
     # Apply filters to the DataFrame
     filtered_df = df.copy()
@@ -108,8 +160,8 @@ def search_column(df):
         filtered_df = filtered_df.loc[:, filtered_df.columns.str.contains(search_query, case=False)]
 
     # Filter by data type
-    if selected_data_type != 'All':
-        filtered_df = filtered_df.select_dtypes(include=[selected_data_type])
+    if selected_label != 'All':
+        filtered_df = filtered_df.select_dtypes(include=[dtype_map[selected_label]])
 
     # Display the filtered DataFrame
     st.write(filtered_df)
@@ -117,125 +169,159 @@ def search_column(df):
 
 
 ## FUNCTIONS FOR TAB2: Data Exploration and Visualization
+@st.cache_data
+def _create_distribution_plot(_df, feature, plot_type):
+    series = _df[feature].dropna()
+    if len(series) > 10000:
+        series = series.sample(10000, random_state=42)
 
-def display_individual_feature_distribution(df,num_columns):
+    sampled_df = pd.DataFrame({feature: series})
+
+    if plot_type == 'Histogram':
+        fig = px.histogram(sampled_df, x=feature, title=f'Histogram of {feature}')
+    elif plot_type == 'Scatter Plot':
+        fig = px.scatter(sampled_df, x=feature, y=feature, title=f'Scatter plot of {feature}')
+    elif plot_type == 'Density Plot':
+        fig = px.density_heatmap(sampled_df, x=feature, title=f'Density plot of {feature}')
+    else:  # Box Plot
+        fig = px.box(sampled_df, y=feature, title=f'Box plot of {feature}')
+    return fig
+
+def display_individual_feature_distribution(df, num_columns):
     st.subheader("Analyze Individual Feature Distribution")
     st.markdown("Here, you can explore individual numerical features, visualize their distributions, and analyze relationships between features.")
 
-    if len(num_columns) == 0:
+    if not num_columns:
         st.info("The dataset does not have any numerical columns")
         return
 
     st.write("#### Understanding Numerical Features")
     feature = st.selectbox(label="Select Numerical Feature", options=num_columns, index=0)
-    df_description = df.describe()
 
     # Display summary statistics
+    df_description = df[num_columns].describe()
     null_count = df[feature].isnull().sum()
-    st.write("Count: ", df_description[feature]['count'])
-    st.write("Missing Count: ", null_count)
-    st.write("Mean: ", df_description[feature]['mean'])
-    st.write("Standard Deviation: ", df_description[feature]['std'])
-    st.write("Minimum: ", df_description[feature]['min'])
-    st.write("Maximum: ", df_description[feature]['max'])
+    st.write(f"Count: {df_description[feature]['count']:.0f}")
+    st.write(f"Missing Count: {int(null_count)}")
+    st.write(f"Mean: {df_description[feature]['mean']:.2f}")
+    st.write(f"Standard Deviation: {df_description[feature]['std']:.2f}")
+    st.write(f"Minimum: {df_description[feature]['min']:.2f}")
+    st.write(f"Maximum: {df_description[feature]['max']:.2f}")
 
-    # create plots for distribution
+    # Create plots for distribution
     st.subheader("Distribution Plots")
-    plot_type = st.selectbox(label="Select Plot Type",options=['Histogram','Scatter Plot','Density Plot','Box Plot'])
+    plot_type = st.selectbox(label="Select Plot Type", options=['Histogram', 'Scatter Plot', 'Density Plot', 'Box Plot'])
 
-    if plot_type=='Histogram':
-        fig=px.histogram(df,x=feature,title=f'Histogram of {feature}')
+    fig = _create_distribution_plot(df, feature, plot_type)
+    st.plotly_chart(fig, use_container_width=True, config={"displaylogo": False})
 
-    elif plot_type=='Scatter Plot':
-        fig = px.scatter(df,x=feature,y=feature,title=f'Scatter plot of {feature}')
+@st.cache_data
+def _create_scatter_plot(_df, x_feature, y_feature):
+    data = _df[[x_feature, y_feature]].dropna()
+    if len(data) > 10000:
+        data = data.sample(10000, random_state=42)
+    return px.scatter(data, x=x_feature, y=y_feature, title=f'Scatter Plot: {x_feature} vs {y_feature}')
 
-    elif plot_type=='Density Plot':
-        fig = px.density_contour(df,x=feature,title=f'Density plot of {feature}')
-
-    elif plot_type=='Box Plot':
-        fig = px.box(df,y=feature,title=f'Box plot of {feature}')
-
-    st.plotly_chart(fig,use_container_width=True)
-
-
-def display_scatter_plot_of_two_numeric_features(df,num_columns):
-
-    if len(num_columns) == 0:
-        st.info("The dataset does not have any numerical columns")
+def display_scatter_plot_of_two_numeric_features(df, num_columns):
+    if len(num_columns) < 2:
+        st.info("Requires at least two numerical columns for scatter plots.")
         return
     
-    if len(num_columns)!=0:
-        x_feature = st.selectbox(label="Select X-Axis Feature", options=num_columns, index=0)
-        y_feature = st.selectbox(label="Select Y-Axis Feature", options=num_columns, index=1)
+    x_feature = st.selectbox(label="Select X-Axis Feature", options=num_columns, index=0)
+    y_feature = st.selectbox(label="Select Y-Axis Feature", options=num_columns, index=1)
 
-        scatter_fig = px.scatter(df, x=x_feature, y=y_feature, title=f'Scatter Plot: {x_feature} vs {y_feature}')
-        st.plotly_chart(scatter_fig, use_container_width=True)
+    scatter_fig = _create_scatter_plot(df, x_feature, y_feature)
+    st.plotly_chart(scatter_fig, use_container_width=True, config={"displaylogo": False})
 
+@st.cache_data
+def _create_categorical_plot(_df, categorical_feature, plot_type, second_feature=None):
+    if plot_type == "Bar Chart":
+        counts = _df[categorical_feature].value_counts().reset_index()
+        counts.columns = [categorical_feature, "count"]
+        return px.bar(counts, x=categorical_feature, y="count", title=f"Bar Chart of {categorical_feature}")
+    if plot_type == "Pie Chart":
+        counts = _df[categorical_feature].value_counts().reset_index()
+        counts.columns = [categorical_feature, "count"]
+        return px.pie(counts, names=categorical_feature, values="count", title=f"Pie Chart of {categorical_feature}")
+    if plot_type == "Stacked Bar Chart" and second_feature:
+        grouped = _df.groupby([categorical_feature, second_feature]).size().reset_index(name="count")
+        return px.bar(grouped, x=categorical_feature, y="count", color=second_feature, title=f"Stacked Bar Chart of {categorical_feature} by {second_feature}")
+    return None
 
-
-def categorical_variable_analysis(df,cat_columns):
-
-    categorical_feature = st.selectbox(label="Select Categorical Feature",options=cat_columns)
-    categorical_plot_type = st.selectbox(label="Select Plot Type",options=["Bar Chart","Pie Chart","Stacked Bar Chart","Frequency Count"])
+def categorical_variable_analysis(df, cat_columns):
+    categorical_feature = st.selectbox(label="Select Categorical Feature", options=cat_columns)
+    categorical_plot_type = st.selectbox(label="Select Plot Type", options=["Bar Chart", "Pie Chart", "Stacked Bar Chart", "Frequency Count"])
     
-    if categorical_plot_type =="Bar Chart":
-        fig = px.bar(df,x=categorical_feature,title=f"Bar Chart of {categorical_feature}")
+    if categorical_plot_type == "Frequency Count":
+        st.write(f"Frequency Count for {categorical_feature}:")
+        st.write(df[categorical_feature].value_counts())
+    else:
+        second_categorical_feature = None
+        if categorical_plot_type == "Stacked Bar Chart":
+            st.write("Select a second categorical feature for stacking")
+            second_categorical_feature = st.selectbox(label="Select Second Categorical Feature", options=[c for c in cat_columns if c != categorical_feature])
 
-    elif categorical_plot_type == "Pie Chart":
-        fig = px.pie(df,names=categorical_feature,title=f"Pie Chart of {categorical_feature}")
+        fig = _create_categorical_plot(df, categorical_feature, categorical_plot_type, second_categorical_feature)
+        if fig:
+            st.plotly_chart(fig, use_container_width=True, config={"displaylogo": False})
 
-    elif categorical_plot_type == "Stacked Bar Chart":
-        st.write("Select a second categorical feature for stacking")
-        second_categorical_feature = st.selectbox(label="Select Second Categorical Feature",options=cat_columns)
+@st.cache_data
+def _create_scatter_matrix(_df, dimensions):
+    data = _df[list(dimensions)].dropna()
+    if len(data) > 2000:
+        data = data.sample(2000, random_state=42)
+    return px.scatter_matrix(data, dimensions=dimensions, title="Scatter Plot Matrix")
 
-        fig = px.bar(df,x=categorical_feature,color=second_categorical_feature,title=f"Stacked Bar Chart of {categorical_feature} by {second_categorical_feature}")
+@st.cache_data
+def _create_pair_plot(_df, features):
+    data = _df[list(features)].dropna()
+    if len(data) > 2000:
+        data = data.sample(2000, random_state=42)
+    grid = sns.pairplot(data)
+    return grid.fig
 
-    elif categorical_plot_type == "Frequency Count":
-        cat_value_counts = df[categorical_feature].value_counts()
-        st.write(f"Frequency Count for {categorical_feature}: ")
-        st.write(cat_value_counts)
+@st.cache_data
+def _create_correlation_heatmap(_df, features):
+    fig, ax = plt.subplots(figsize=(10, 6))
+    correlation_matrix = _df[features].corr().fillna(0)
+    sns.heatmap(correlation_matrix, annot=True, cmap="viridis", linewidths=0.5, ax=ax)
+    ax.set_title("Correlation Heatmap")
+    return fig
 
-    if categorical_plot_type!= "Frequency Count" and fig is not None:
-        st.plotly_chart(fig,use_container_width=True) 
-
-
-def feature_exploration_numerical_variables(df,num_columns):
-    selected_features = st.multiselect("Select Features for Exploration:", num_columns, default=num_columns[:2], key="feature_exploration")
+def feature_exploration_numerical_variables(df, num_columns):
+    selected_features = st.multiselect("Select Features for Exploration:", num_columns, default=num_columns[:2] if len(num_columns) >= 2 else num_columns, key="feature_exploration")
 
     if len(selected_features) < 2:
         st.warning("Please select at least two numerical features for exploration.")
     else:
         st.subheader("Explore Relationships Between Features")
 
-        # Scatter Plot Matrix
-        if st.button("Generate Scatter Plot Matrix"):
-            scatter_matrix_fig = px.scatter_matrix(df, dimensions=selected_features, title="Scatter Plot Matrix")
-            st.plotly_chart(scatter_matrix_fig, use_container_width=True)
+        if st.button("Generate Scatter Plot Matrix", key="scatter_matrix_button"):
+            fig = _create_scatter_matrix(df, selected_features)
+            st.plotly_chart(fig, use_container_width=True, config={"displaylogo": False})
 
-        # Pair Plot
-        if st.button("Generate Pair Plot"):
-            pair_plot_fig = sns.pairplot(df[selected_features])
-            st.pyplot(pair_plot_fig)
+        if st.button("Generate Pair Plot", key="pair_plot_button"):
+            fig = _create_pair_plot(df, selected_features)
+            if fig:
+                st.pyplot(fig)
+            else:
+                st.warning("Unable to generate pair plot for the selected features.")
 
-        # Correlation Heatmap
-        if st.button("Generate Correlation Heatmap"):
-            correlation_matrix = df[selected_features].corr()
-            plt.figure(figsize=(10, 6))
-            sns.heatmap(correlation_matrix, annot=True, cmap="coolwarm", linewidths=0.5)
-            plt.title("Correlation Heatmap")
-            st.pyplot(plt)     
+        if st.button("Generate Correlation Heatmap", key="correlation_heatmap_button"):
+            fig = _create_correlation_heatmap(df, selected_features)
+            if fig:
+                st.pyplot(fig)
 
+@st.cache_data
+def _create_cat_num_plot(_df, cat_feature, num_feature):
+    grouped_data = _df[[cat_feature, num_feature]].dropna()
+    grouped_data = grouped_data.groupby(cat_feature)[num_feature].mean().reset_index()
+    return px.bar(grouped_data, x=cat_feature, y=num_feature, title=f"Mean of {num_feature} by {cat_feature}")
 
-def categorical_numerical_variable_analysis(df,cat_columns,num_columns):
-    categorical_feature_1 = st.selectbox(label="Categorical Feature", options=cat_columns)        
+def categorical_numerical_variable_analysis(df, cat_columns, num_columns):
+    categorical_feature_1 = st.selectbox(label="Categorical Feature", options=cat_columns)
     numerical_feature_1 = st.selectbox(label="Numerical Feature", options=num_columns)
 
-# Group by the selected categorical column and calculate the mean of the numerical column
-    group_data = df.groupby(categorical_feature_1)[numerical_feature_1].mean().reset_index()
-
     st.subheader("Relationship between Categorical and Numerical Variables")
-    st.write(f"Mean {numerical_feature_1} by {categorical_feature_1}")
-    
-    # Create a bar chart
-    fig = px.bar(group_data, x=categorical_feature_1, y=numerical_feature_1, title=f"{numerical_feature_1} by {categorical_feature_1}")
-    st.plotly_chart(fig, use_container_width=True)
+    fig = _create_cat_num_plot(df, categorical_feature_1, numerical_feature_1)
+    st.plotly_chart(fig, use_container_width=True, config={"displaylogo": False})
