@@ -136,6 +136,25 @@ def generate_report(metrics, original_df, synthetic_df):
     
     return "\n".join(report)
 
+@st.cache_data(show_spinner=False)
+def _cached_generate_data(_df, model_option, num_samples, epochs):
+    """Helper to cache the expensive data generation step."""
+    try:
+        metadata = SingleTableMetadata()
+        metadata.detect_from_dataframe(_df)
+
+        if model_option == "Gaussian Copula":
+            synthesizer = GaussianCopulaSynthesizer(metadata)
+        else:
+            synthesizer = CTGANSynthesizer(metadata, epochs=epochs)
+
+        synthesizer.fit(_df)
+        synthetic_data = synthesizer.sample(num_rows=num_samples)
+        return synthetic_data, None
+    except Exception as e:
+        return None, str(e)
+
+
 def generate_synthetic_data(uploaded_file, df=None):
     """
     Generate synthetic data from an uploaded CSV file or existing DataFrame.
@@ -148,17 +167,19 @@ def generate_synthetic_data(uploaded_file, df=None):
         tuple: (synthetic_data, success, error_message)
     """
     try:
-        # Load DataFrame appropriately
-        if df is not None:
-            sdg_df = df.copy()
-        else:
-            content = uploaded_file.read()
-            if not content:
-                return None, False, "The uploaded file is empty. Please upload a valid CSV file."
-            sdg_df = pd.read_csv(io.BytesIO(content))
+        # Use the provided dataframe directly
+        sdg_df = df
+        if sdg_df is None:
+             if uploaded_file:
+                content = uploaded_file.read()
+                if not content:
+                    return None, False, "The uploaded file is empty. Please upload a valid CSV file."
+                sdg_df = pd.read_csv(io.BytesIO(content))
+             else:
+                return None, False, "No data provided."
 
         if sdg_df.empty:
-            return None, False, "The uploaded dataset is empty after loading. Please check your CSV."
+            return None, False, "The dataset is empty. Please check your data."
 
         # Display original data preview
         st.subheader("📄 Original Data Preview")
@@ -177,7 +198,7 @@ def generate_synthetic_data(uploaded_file, df=None):
             num_samples = st.slider(
                 "Number of Synthetic Data Rows",
                 min_value=10,
-                max_value=500,
+                max_value=max(500, len(sdg_df)), # Allow generating more than original
                 value=min(200, len(sdg_df)),
                 step=10,
                 key="synthetic_samples_slider"
@@ -185,109 +206,100 @@ def generate_synthetic_data(uploaded_file, df=None):
 
         with col2:
             epochs = st.slider(
-                "Training Epochs",
+                "Training Epochs (for CTGAN)",
                 min_value=1,
-                max_value=100,
+                max_value=500,
                 value=30,
                 step=5,
-                key="synthetic_epochs_slider"
+                key="synthetic_epochs_slider",
+                disabled=(model_option != "CTGAN")
             )
 
         if st.button("Generate Synthetic Data", key="generate_synthetic_button"):
-            with st.spinner("Training model and generating synthetic dataset..."):
-                try:
-                    # Initialize metadata
-                    metadata = SingleTableMetadata()
-                    metadata.detect_from_dataframe(sdg_df)
+            with st.spinner(f"Training {model_option} model and generating {num_samples} rows... This may take a moment."):
 
-                    # Initialize selected model
-                    if model_option == "Gaussian Copula":
-                        synthesizer = GaussianCopulaSynthesizer(metadata)
-                    else:  # Use CTGAN if selected
-                        synthesizer = CTGANSynthesizer(metadata)
+                synthetic_data, error = _cached_generate_data(sdg_df, model_option, num_samples, epochs)
 
-                    # Fit model and generate synthetic data
-                    synthesizer.fit(sdg_df)
-                    synthetic_data = synthesizer.sample(num_rows=num_samples)
-
-                    st.success("✅ Synthetic data generated successfully!")
-
-                    # Calculate metrics and generate report
-                    metrics = calculate_metrics(sdg_df, synthetic_data)
-                    report = generate_report(metrics, sdg_df, synthetic_data)
-
-                    # Show synthetic data preview
-                    st.subheader("🔍 Synthetic Data Preview")
-                    st.dataframe(synthetic_data.head())
-
-                    # Tabs for analysis
-                    st.subheader("📊 Data Analysis")
-                    tab1, tab2, tab3 = st.tabs(["Statistical Summary", "Visualizations", "Quality Report"])
-
-                    with tab1:
-                        col1, col2 = st.columns(2)
-                        with col1:
-                            st.write("Original Data Statistics")
-                            st.dataframe(sdg_df.describe())
-                        with col2:
-                            st.write("Synthetic Data Statistics")
-                            st.dataframe(synthetic_data.describe())
-
-                    with tab2:
-                        numeric_cols = sdg_df.select_dtypes(include=['number']).columns.tolist()
-                        if numeric_cols:
-                            selected_col = st.selectbox(
-                                "Select column for distribution comparison", 
-                                numeric_cols,
-                                key="synthetic_distribution_select"
-                            )
-
-                            fig, ax = plt.subplots(1, 2, figsize=(12, 4))
-                            sns.histplot(sdg_df[selected_col], ax=ax[0], kde=True)
-                            ax[0].set_title(f"Original: {selected_col}")
-
-                            sns.histplot(synthetic_data[selected_col], ax=ax[1], kde=True)
-                            ax[1].set_title(f"Synthetic: {selected_col}")
-
-                            st.pyplot(fig)
-
-                            # Add correlation heatmap if multiple numerical columns
-                            if len(numeric_cols) > 1:
-                                st.subheader("Correlation Structure Comparison")
-                                fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(15, 5))
-                                sns.heatmap(sdg_df[numeric_cols].corr(), ax=ax1, cmap='coolwarm')
-                                ax1.set_title("Original Data Correlation")
-                                sns.heatmap(synthetic_data[numeric_cols].corr(), ax=ax2, cmap='coolwarm')
-                                ax2.set_title("Synthetic Data Correlation")
-                                st.pyplot(fig)
-                        else:
-                            st.warning("No numerical columns available for visualization.")
-
-                    with tab3:
-                        st.markdown(report)
-                        
-                        # Download report
-                        report_bytes = report.encode()
-                        b64 = base64.b64encode(report_bytes).decode()
-                        href = f'<a href="data:text/markdown;base64,{b64}" download="synthetic_data_report.md" class="btn">📥 Download Quality Report</a>'
-                        st.markdown(href, unsafe_allow_html=True)
-
-                    # Download synthetic data
-                    csv = synthetic_data.to_csv(index=False)
-                    b64 = base64.b64encode(csv.encode()).decode()
-                    href = f'<a href="data:file/csv;base64,{b64}" download="synthetic_data.csv" class="btn">📥 Download Synthetic Data (CSV)</a>'
-                    st.markdown(href, unsafe_allow_html=True)
-
-                    return synthetic_data, True, None
-
-                except Exception as e:
-                    error_msg = f"Error generating synthetic data: {str(e)}"
+                if error:
+                    error_msg = f"Error during synthetic data generation: {error}"
                     st.error(f"❌ {error_msg}")
-                    st.info("Tip: Ensure your dataset contains valid numerical/categorical columns and no null values.")
+                    st.info("💡 Tip: Ensure your dataset is clean (no NaNs), has varied data, and consider trying a different model or parameters.")
                     return None, False, error_msg
 
+                st.success("✅ Synthetic data generated successfully!")
+
+                # Calculate metrics and generate report
+                metrics = calculate_metrics(sdg_df, synthetic_data)
+                report = generate_report(metrics, sdg_df, synthetic_data)
+
+                # Show synthetic data preview
+                st.subheader("🔍 Synthetic Data Preview")
+                st.dataframe(synthetic_data.head())
+
+                # Tabs for analysis
+                st.subheader("📊 Data Analysis")
+                tab1, tab2, tab3 = st.tabs(["Statistical Summary", "Visualizations", "Quality Report"])
+
+                with tab1:
+                    col1, col2 = st.columns(2)
+                    with col1:
+                        st.write("Original Data Statistics")
+                        st.dataframe(sdg_df.describe())
+                    with col2:
+                        st.write("Synthetic Data Statistics")
+                        st.dataframe(synthetic_data.describe())
+
+                with tab2:
+                    numeric_cols = sdg_df.select_dtypes(include=['number']).columns.tolist()
+                    if numeric_cols:
+                        selected_col = st.selectbox(
+                            "Select column for distribution comparison",
+                            numeric_cols,
+                            key="synthetic_distribution_select"
+                        )
+
+                        fig, ax = plt.subplots(1, 2, figsize=(12, 4))
+                        sns.histplot(sdg_df[selected_col], ax=ax[0], kde=True, color='#667eea')
+                        ax[0].set_title(f"Original: {selected_col}")
+                        ax[0].grid(True, alpha=0.3)
+
+                        sns.histplot(synthetic_data[selected_col], ax=ax[1], kde=True, color='#764ba2')
+                        ax[1].set_title(f"Synthetic: {selected_col}")
+                        ax[1].grid(True, alpha=0.3)
+
+                        st.pyplot(fig)
+
+                        # Add correlation heatmap if multiple numerical columns
+                        if len(numeric_cols) > 1:
+                            st.subheader("Correlation Structure Comparison")
+                            fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(15, 5))
+                            sns.heatmap(sdg_df[numeric_cols].corr(), ax=ax1, cmap='viridis', annot=False)
+                            ax1.set_title("Original Data Correlation")
+                            sns.heatmap(synthetic_data[numeric_cols].corr(), ax=ax2, cmap='viridis', annot=False)
+                            ax2.set_title("Synthetic Data Correlation")
+                            st.pyplot(fig)
+                    else:
+                        st.warning("No numerical columns available for visualization.")
+
+                with tab3:
+                    st.markdown(report)
+
+                    # Download report
+                    report_bytes = report.encode('utf-8')
+                    b64_report = base64.b64encode(report_bytes).decode()
+                    href_report = f'<a href="data:text/markdown;base64,{b64_report}" download="synthetic_data_report.md" class="btn">📥 Download Quality Report</a>'
+                    st.markdown(href_report, unsafe_allow_html=True)
+
+                # Download synthetic data
+                csv = synthetic_data.to_csv(index=False).encode('utf-8')
+                b64_csv = base64.b64encode(csv).decode()
+                href_csv = f'<a href="data:file/csv;base64,{b64_csv}" download="synthetic_data.csv" class="btn">📥 Download Synthetic Data (CSV)</a>'
+                st.markdown(href_csv, unsafe_allow_html=True)
+
+                return synthetic_data, True, None
+
     except Exception as e:
-        error_msg = f"Could not read the CSV file: {str(e)}"
+        error_msg = f"An unexpected error occurred: {str(e)}"
         st.error(f"❌ {error_msg}")
         return None, False, error_msg
     

@@ -15,7 +15,7 @@ streamlit-extras
 pandas
 numpy
 scikit-learn
-scipy<1.11
+scipy
 matplotlib
 seaborn
 plotly
