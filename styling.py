@@ -455,7 +455,6 @@ def render_sidebar():
 
 
 def handle_data_upload(uploaded_file):
-    df = None
     if uploaded_file:
         if 'uploaded_file_name' not in st.session_state or st.session_state.uploaded_file_name != uploaded_file.name:
             with st.spinner("🔄 Processing your dataset..."):
@@ -463,10 +462,12 @@ def handle_data_upload(uploaded_file):
                     progress_bar = st.progress(0)
                     progress_bar.progress(25)
 
+                    # Load data (cached)
                     df = function.load_data(uploaded_file)
                     progress_bar.progress(75)
 
-                    st.session_state.original_df = df.copy()
+                    # Initialize session state with original and working dataframes
+                    st.session_state.original_df = df
                     st.session_state.new_df = df.copy()
                     st.session_state.preprocessing_done = False
                     st.session_state.uploaded_file_name = uploaded_file.name
@@ -476,18 +477,23 @@ def handle_data_upload(uploaded_file):
                     st.success(f"✅ **{uploaded_file.name}** loaded successfully! ({file_size:.1f} KB, {df.shape[0]} rows, {df.shape[1]} columns)")
 
                     with st.expander("🔍 Quick Preview", expanded=False):
-                        st.dataframe(df.head(3), use_container_width=True)
+                        st.dataframe(st.session_state.new_df.head(3), use_container_width=True)
+
+                    st.rerun()
 
                 except Exception as e:
                     st.error(f"❌ Error loading file: {str(e)}")
                     st.info("💡 Please ensure your file is a valid CSV or Excel format.")
+                    # Reset state on error
+                    for key in ['new_df', 'original_df', 'preprocessing_done', 'uploaded_file_name']:
+                        if key in st.session_state:
+                            del st.session_state[key]
                 finally:
-                    if 'progress_bar' in locals():
-                        progress_bar.empty()
-        else:
-            if 'original_df' in st.session_state:
-                df = st.session_state.original_df
-    return df
+                    if 'progress_bar' in locals() and 'progress_bar' in st.session_state:
+                        st.session_state.progress_bar.empty()
+
+    # Always return the working dataframe from session state if it exists
+    return st.session_state.get('new_df', None)
 
 
 def render_nav(routes, current_route):
@@ -942,18 +948,12 @@ def render_preprocessing_page(df):
             col_viz1, col_viz2 = st.columns(2)
             with col_viz1:
                 st.markdown("**Distribution Plot**")
-                fig, ax = plt.subplots(figsize=(8, 4))
-                st.session_state.new_df[selected_num].hist(bins=30, ax=ax, alpha=0.7, color='#667eea')
-                ax.set_title(f"Distribution of {selected_num}")
-                ax.grid(True, alpha=0.3)
+                fig = _create_distribution_histogram(st.session_state.new_df, selected_num)
                 st.pyplot(fig, use_container_width=True)
 
             with col_viz2:
                 st.markdown("**Box Plot**")
-                fig, ax = plt.subplots(figsize=(8, 4))
-                sns.boxplot(data=st.session_state.new_df, y=selected_num, ax=ax, color='#764ba2')
-                ax.set_title(f"Outliers in {selected_num}")
-                ax.grid(True, alpha=0.3)
+                fig = _create_boxplot(st.session_state.new_df, selected_num)
                 st.pyplot(fig, use_container_width=True)
 
             if detection_method == "Z-Score":
@@ -1071,4 +1071,21 @@ def render_sdg_page(df):
         st.info("💡 Ensure your dataset has valid numeric/categorical columns and no nulls.")
 
 
+@st.cache_data
+def _create_distribution_histogram(_df, column_name):
+    """Creates a cached histogram for numerical column distribution."""
+    fig, ax = plt.subplots(figsize=(8, 4))
+    _df[column_name].hist(bins=30, ax=ax, alpha=0.7, color='#667eea')
+    ax.set_title(f"Distribution of {column_name}")
+    ax.grid(True, alpha=0.3)
+    return fig
+
+@st.cache_data
+def _create_boxplot(_df, column_name):
+    """Creates a cached boxplot for outlier detection."""
+    fig, ax = plt.subplots(figsize=(8, 4))
+    sns.boxplot(data=_df, y=column_name, ax=ax, color='#764ba2')
+    ax.set_title(f"Outliers in {column_name}")
+    ax.grid(True, alpha=0.3)
+    return fig
 
